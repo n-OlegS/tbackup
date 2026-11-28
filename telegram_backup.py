@@ -1,3 +1,5 @@
+from pathlib import Path
+from getpass import getpass
 import os
 import re
 import time
@@ -407,60 +409,6 @@ async def get_contacts(client, phone_number):
         print(f"Error getting contacts: {str(e)}")
         return []
 
-async def close_current_session(client):
-    print("Closing current session...")
-    try:
-        await asyncio.sleep(5)
-        await delete_telegram_service_messages(client)
-        
-        await client.log_out()
-        print("Current session closed successfully.")
-        return True
-    except Exception as e:
-        print(f"Error closing session: {str(e)}")
-        try:
-            await client.disconnect()
-            print("Disconnected but could not log out completely.")
-        except:
-            pass
-        return False
-
-async def delete_telegram_service_messages(client):
-    print("Attempting to delete recent Telegram service messages...")
-    try:
-        service_entity = None
-        async for dialog in client.iter_dialogs():
-            if dialog.name == "Telegram" or (hasattr(dialog.entity, 'username') and dialog.entity.username == "telegram"):
-                service_entity = dialog.entity
-                break
-        
-        if not service_entity:
-            print("Could not find Telegram service chat.")
-            return
-        
-        count = 0
-        async for message in client.iter_messages(service_entity, limit=15):
-            if not message.text:
-                continue
-                
-            message_text = message.text.lower()
-            if any(keyword in message_text for keyword in 
-                  ["login code", "código de inicio", "new login", "nuevo inicio", 
-                   "new device", "nuevo dispositivo", "detected a login", 
-                   "we detected", "hemos detectado", "active sessions", "terminate that session"]):
-                try:
-                    await client.delete_messages(service_entity, message.id)
-                    count += 1
-                    print(f"Deleted service message ID: {message.id}")
-                except Exception as e:
-                    print(f"Could not delete message ID {message.id}: {str(e)}")
-        
-        print(f"Deleted {count} service messages.")
-    except Exception as e:
-        print(f"Error deleting service messages: {str(e)}")
-        
-    await asyncio.sleep(1)
-
 async def main():
     phone_number = input("Enter your phone number: ")
     client = TelegramClient(
@@ -600,6 +548,338 @@ async def main():
     if client.is_connected():
         print("Closing session before exiting...")
         await close_current_session(client)
+
+async def select_account():
+    session_dir = Path(__file__).resolve().parent
+
+    while True:
+        sessions = sorted(session_dir.glob("*.session"))
+
+        print("\n" + "=" * 50)
+        print("TELEGRAM BACKUP - ACCOUNT MANAGER")
+        print("=" * 50)
+
+        if sessions:
+            print("\nSaved sessions:")
+            for i, session in enumerate(sessions, 1):
+                print(f"[{i}] {session.stem}")
+        else:
+            print("\nNo saved sessions found.")
+
+        print("\n[A] Add new account")
+        print("[Q] Quit")
+
+        choice = input("\nSelect account: ").strip().lower()
+
+        if choice == "q":
+            return None, None
+
+        if choice == "a":
+            phone = input(
+                "Enter phone number with country code: "
+            ).strip()
+
+            phone = re.sub(r"[\s()-]", "", phone)
+
+            if not re.fullmatch(r"\+?\d{5,15}", phone):
+                print("Invalid phone number.")
+                continue
+
+            phone = "+" + phone.lstrip("+")
+            session_path = session_dir / f"{phone}.session"
+
+            # Reuse an existing session without a leading +
+            alternative = session_dir / f"{phone[1:]}.session"
+
+            if not session_path.exists() and alternative.exists():
+                session_path = alternative
+
+            return session_path, phone
+
+        if choice.isdigit():
+            index = int(choice) - 1
+
+            if 0 <= index < len(sessions):
+                return sessions[index], None
+
+        print("Invalid selection.")
+
+
+async def account_menu(client, phone_number):
+    await get_contacts(client, phone_number)
+
+    entities = {
+        "Users": [],
+        "Channels": [],
+        "Supergroups": [],
+        "Groups": [],
+        "Unknown": []
+    }
+
+    async for dialog in client.iter_dialogs():
+        entity = dialog.entity
+
+        if isinstance(entity, User):
+            entity_type = "Users"
+            name = entity.first_name or "Unknown user"
+
+        elif isinstance(entity, Channel):
+            entity_type = (
+                "Channels" if entity.broadcast else "Supergroups"
+            )
+            name = entity.title
+
+        elif isinstance(entity, Chat):
+            entity_type = "Groups"
+            name = entity.title
+
+        else:
+            entity_type = "Unknown"
+            name = f"ID: {entity.id}"
+
+        entities[entity_type].append(
+            (entity.id, name, entity)
+        )
+
+    entities_filename = os.path.join(
+        output_folder,
+        f"entities_{phone_number}.csv"
+    )
+
+    flat_entities = []
+
+    with open(
+        entities_filename,
+        "w",
+        encoding="utf-8-sig",
+        newline=""
+    ) as csvfile:
+
+        writer = csv.writer(csvfile)
+        writer.writerow(["Index", "Type", "Name", "ID"])
+
+        index = 0
+
+        for category, entity_list in entities.items():
+            print(f"\n{category}:")
+
+            for entity_id, name, entity in entity_list:
+                writer.writerow(
+                    [index, category, name, entity_id]
+                )
+
+                print(f"{index}: {name} (ID: {entity_id})")
+
+                flat_entities.append(
+                    (entity_id, name, entity)
+                )
+
+                index += 1
+
+    print(f"\nEntity list saved: {entities_filename}")
+
+    while True:
+        print("\n" + "=" * 50)
+        print(f"CURRENT ACCOUNT: {phone_number}")
+        print("=" * 50)
+
+        print("[E] Process specific entity")
+        print("[T] Process all entities")
+        print("[U] Update existing backup")
+        print("[S] Switch account (keep session)")
+        print("[X] Log out and revoke session")
+        print("[Q] Quit (keep session)")
+
+        choice = input("\nOption: ").strip().lower()
+
+        if choice in ("e", "u"):
+            selected = input("Enter entity index: ").strip()
+
+            if not selected.isdigit():
+                print("Invalid entity index.")
+                continue
+
+            index = int(selected)
+
+            if not 0 <= index < len(flat_entities):
+                print("Entity index out of range.")
+                continue
+
+            selected_entity = flat_entities[index]
+
+        if choice == "e":
+            limit = input(
+                "Number of messages (Enter for all): "
+            ).strip()
+
+            limit = int(limit) if limit.isdigit() else None
+
+            download_media = input(
+                "Download media? (Y/N): "
+            ).lower() == "y"
+
+            await process_entity(
+                client,
+                *selected_entity,
+                limit=limit,
+                download_media=download_media
+            )
+
+        elif choice == "t":
+            limit = input(
+                "Messages per entity (Enter for all): "
+            ).strip()
+
+            limit = int(limit) if limit.isdigit() else None
+
+            download_media = input(
+                "Download media? (Y/N): "
+            ).lower() == "y"
+
+            for entity in flat_entities:
+                await process_entity(
+                    client,
+                    *entity,
+                    limit=limit,
+                    download_media=download_media
+                )
+
+        elif choice == "u":
+            download_media = input(
+                "Download media? (Y/N): "
+            ).lower() == "y"
+
+            await update_entity(
+                client,
+                *selected_entity,
+                download_media=download_media
+            )
+
+        elif choice == "s":
+            print("Switching account. Session preserved.")
+            return "switch"
+
+        elif choice == "x":
+            confirm = input(
+                "Revoke this session? You will need to "
+                "log in again. (Y/N): "
+            ).strip().lower()
+
+            if confirm == "y":
+                if await client.log_out():
+                    print("Session revoked.")
+                    return "switch"
+
+                print("Logout failed.")
+
+        elif choice == "q":
+            return "quit"
+
+        else:
+            print("Invalid option.")
+
+
+async def main():
+    global output_folder
+    global local_temp_folder
+
+    # Restrict permissions on newly created files.
+    os.umask(0o077)
+
+    base_output_folder = Path(output_folder).resolve()
+    base_temp_folder = Path(local_temp_folder).resolve()
+
+    while True:
+        session_path, phone_number = await select_account()
+
+        if session_path is None:
+            break
+
+        client = None
+
+        try:
+            client = TelegramClient(
+                str(session_path),
+                api_id,
+                api_hash,
+                receive_updates=False,
+                proxy=proxy
+            )
+
+            os.chmod(session_path, 0o600)
+
+            print(f"\nOpening session: {session_path.name}")
+
+            await client.connect()
+
+            if not await client.is_user_authorized():
+                print("Authentication required.")
+
+                if phone_number is None:
+                    phone_number = input(
+                        "Enter your phone number: "
+                    ).strip()
+
+                await client.start(
+                    phone=phone_number,
+                    code_callback=lambda: input(
+                        "Enter Telegram login code: "
+                    ).strip(),
+                    password=lambda: getpass(
+                        "Enter Telegram 2FA password: "
+                    )
+                )
+
+            else:
+                print("Existing authorized session restored.")
+
+            me = await client.get_me()
+
+            if me is None:
+                raise RuntimeError("Could not retrieve account.")
+
+            phone_number = (
+                f"+{me.phone}" if me.phone else session_path.stem
+            )
+
+            print(f"\nLogged in as: {me.first_name}")
+            print(f"Account ID: {me.id}")
+            print(f"Connected to DC: {client.session.dc_id}")
+
+            # Separate backups for each Telegram account.
+            output_folder = str(
+                base_output_folder / f"account_{me.id}"
+            )
+
+            local_temp_folder = str(
+                base_temp_folder / f"account_{me.id}"
+            )
+
+            os.makedirs(output_folder, exist_ok=True)
+
+            print(f"Backup directory: {output_folder}")
+
+            result = await account_menu(
+                client,
+                phone_number
+            )
+
+            if result == "quit":
+                break
+
+        except Exception as e:
+            logger.exception("Account operation failed")
+            print(f"\nError: {type(e).__name__}: {e}")
+
+        finally:
+            if client is not None:
+                await client.disconnect()
+
+            output_folder = str(base_output_folder)
+            local_temp_folder = str(base_temp_folder)
+
+    print("\nProgram terminated.")
+    print("Authorized sessions have been preserved.")
 
 async def media_exists(cursor, entity_id, message_id, media_type):
     cursor.execute("SELECT media_file FROM messages WHERE id = ? AND entity_id = ? AND media_type = ?", 
