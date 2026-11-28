@@ -483,7 +483,14 @@ async def main():
             phone_code_hash = result.phone_code_hash
 
             code = input("Enter the code you received: ")
-            await client(SignInRequest(phone_number, phone_code_hash, code))
+
+			try:
+				await client(SignInRequest(phone_number, phone_code_hash, code))
+			except errors.SessionPasswordNeededError:
+				from getpass import getpass
+				password = getpass("Enter your Telegram 2FA password: ")
+				await client.sign_in(password=password)
+
         except Exception as e:
             print(f"Auth error: {type(e).__name__}: {e}")
             raise
