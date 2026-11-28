@@ -30,6 +30,17 @@ warnings.filterwarnings("ignore", category=MarkupResemblesLocatorWarning)
 # Load environment variables from .env file
 load_dotenv()
 
+api_id = int(os.getenv('TELEGRAM_API_ID', 0))
+api_hash = os.getenv('TELEGRAM_API_HASH', '')
+
+# SOCKS5 proxy configuration
+proxy = {
+            'proxy_type': 'socks5',
+                'addr': os.getenv('SOCKS5_HOST', '127.0.0.1'),
+                    'port': int(os.getenv('SOCKS5_PORT', '1080')),
+                        'rdns': True
+                        }
+
 # Get API credentials from environment variables
 api_id = int(os.getenv('TELEGRAM_API_ID', 0))
 api_hash = os.getenv('TELEGRAM_API_HASH', '')
@@ -452,7 +463,13 @@ async def delete_telegram_service_messages(client):
 
 async def main():
     phone_number = input("Enter your phone number: ")
-    client = TelegramClient(phone_number, api_id, api_hash, receive_updates=False)
+    client = TelegramClient(
+        phone_number,
+        api_id,
+        api_hash,
+        receive_updates=False,
+        proxy=proxy
+    )
 
     await client.connect()
     print(f"Connected to DC: {client.session.dc_id}")
